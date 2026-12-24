@@ -576,6 +576,11 @@ export class AnnotationManagerSettingTab extends PluginSettingTab {
 		this.renderIdentifierGrid(containerEl);
 
 		new Setting(containerEl)
+			.setName('Add identifiers from notes')
+			.setDesc('Adds a row for each tag used in your notes that does not have one yet')
+			.addButton((btn) => btn.setButtonText('Scan notes').onClick(() => this.importTags()));
+
+		new Setting(containerEl)
 			.setName('Add identifier')
 			.setDesc('Format: parent/child  or  parent/* to match all children of a parent')
 			.addText((text) =>
@@ -595,6 +600,24 @@ export class AnnotationManagerSettingTab extends PluginSettingTab {
 						this.display();
 					}),
 			);
+	}
+
+	// A tag already colored by a wildcard row is skipped: a row of its own would
+	// take over from the wildcard and drop those colors.
+	private async importTags(): Promise<void> {
+		const styles = this.plugin.settings.identifierStyles;
+		let added = 0;
+		for (const tag of await this.plugin.findTagsInNotes()) {
+			const [parent = '', ...rest] = tag.split('/');
+			if (isUnsafeKey(tag) || resolvedStyle(parent, rest.join('/'), styles)) continue;
+			styles[tag] = makeIdentifierStyle();
+			added++;
+		}
+		if (added > 0) {
+			await this.saveAndRefresh();
+			this.display();
+		}
+		new Notice(added === 0 ? 'No new identifiers found' : `Added ${added} identifier${added === 1 ? '' : 's'}`);
 	}
 
 	private renderIdentifierGrid(containerEl: HTMLElement): void {

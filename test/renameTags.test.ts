@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { renameTags, tagRenamer } from '../src/renameTags';
+import { renameTags, tagRenamer, tagsIn } from '../src/renameTags';
 
 const run = (text: string, from: string, to: string, own: string[] = []) => {
 	const rename = tagRenamer(from, to, new Set(own));
@@ -41,5 +41,11 @@ describe('renaming an identifier in notes', () => {
 		expect(tagRenamer('math/*', 'math/hot', new Set())).toBeNull();
 		expect(tagRenamer('math', 'math/*', new Set())).toBeNull();
 		expect(tagRenamer('math', 'two words', new Set())).toBeNull();
+	});
+});
+
+describe('tagsIn', () => {
+	it('lists the tags of annotations and tagged comments, not examples in code', () => {
+		expect(tagsIn('{={Gen}a=}{@{math/hot}b@} {@untagged@} `{={code}x=}`')).toEqual(['Gen', 'math/hot']);
 	});
 });

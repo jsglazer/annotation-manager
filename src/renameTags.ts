@@ -47,3 +47,14 @@ export function renameTags(
 	for (const e of edits) result = result.slice(0, e.at) + e.tag + result.slice(e.at + e.length);
 	return { content: result, count: edits.length };
 }
+
+// The tags written in one note, gathered with the same reading as a rename, so
+// every tag listed is one that a rename would change.
+export function tagsIn(content: string): string[] {
+	const tags: string[] = [];
+	renameTags(content, (tag) => {
+		tags.push(tag);
+		return null;
+	});
+	return tags;
+}

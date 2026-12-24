@@ -30,7 +30,7 @@ import {
 	ParsedComment,
 	COMMENT_PATTERN,
 } from './parser';
-import { renameTags } from './renameTags';
+import { renameTags, tagsIn } from './renameTags';
 import { EditorView } from '@codemirror/view';
 import { createAnnotationViewPlugin, createCommentDecorationViewPlugin } from './decoration';
 import { AnnotationSidebarView, SIDEBAR_VIEW_TYPE } from './sidebar';
@@ -792,6 +792,19 @@ export default class AnnotationManagerPlugin extends Plugin {
 			}
 		}
 		return { files, count };
+	}
+
+	// Every tag written in any note.
+	async findTagsInNotes(): Promise<string[]> {
+		const tags = new Set<string>();
+		for (const file of this.app.vault.getMarkdownFiles()) {
+			try {
+				for (const tag of tagsIn(await this.app.vault.cachedRead(file))) tags.add(tag);
+			} catch (e) {
+				console.warn(`Annotation Manager: could not read ${file.path}`, e);
+			}
+		}
+		return [...tags].sort();
 	}
 
 	// Returns the tags changed and the notes that could not be written.

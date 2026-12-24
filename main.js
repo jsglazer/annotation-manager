@@ -126,6 +126,14 @@ function renameTags(content, rename) {
   for (const e of edits) result = result.slice(0, e.at) + e.tag + result.slice(e.at + e.length);
   return { content: result, count: edits.length };
 }
+function tagsIn(content) {
+  const tags = [];
+  renameTags(content, (tag) => {
+    tags.push(tag);
+    return null;
+  });
+  return tags;
+}
 
 // src/util.ts
 function isUnsafeKey(key) {
@@ -496,6 +504,7 @@ var AnnotationManagerSettingTab = class extends import_obsidian.PluginSettingTab
       cls: "setting-item-description"
     });
     this.renderIdentifierGrid(containerEl);
+    new import_obsidian.Setting(containerEl).setName("Add identifiers from notes").setDesc("Adds a row for each tag used in your notes that does not have one yet").addButton((btn) => btn.setButtonText("Scan notes").onClick(() => this.importTags()));
     new import_obsidian.Setting(containerEl).setName("Add identifier").setDesc("Format: parent/child  or  parent/* to match all children of a parent").addText(
       (text) => text.setPlaceholder("math/hot").onChange((v) => {
         this.pendingIdentifier = v.trim();
@@ -509,6 +518,23 @@ var AnnotationManagerSettingTab = class extends import_obsidian.PluginSettingTab
         this.display();
       })
     );
+  }
+  // A tag already colored by a wildcard row is skipped: a row of its own would
+  // take over from the wildcard and drop those colors.
+  async importTags() {
+    const styles = this.plugin.settings.identifierStyles;
+    let added = 0;
+    for (const tag of await this.plugin.findTagsInNotes()) {
+      const [parent = "", ...rest] = tag.split("/");
+      if (isUnsafeKey(tag) || resolvedStyle(parent, rest.join("/"), styles)) continue;
+      styles[tag] = makeIdentifierStyle();
+      added++;
+    }
+    if (added > 0) {
+      await this.saveAndRefresh();
+      this.display();
+    }
+    new import_obsidian.Notice(added === 0 ? "No new identifiers found" : `Added ${added} identifier${added === 1 ? "" : "s"}`);
   }
   renderIdentifierGrid(containerEl) {
     const ids = Object.keys(this.plugin.settings.identifierStyles).sort();
@@ -2237,6 +2263,18 @@ var _AnnotationManagerPlugin = class _AnnotationManagerPlugin extends import_obs
       }
     }
     return { files, count };
+  }
+  // Every tag written in any note.
+  async findTagsInNotes() {
+    const tags = /* @__PURE__ */ new Set();
+    for (const file of this.app.vault.getMarkdownFiles()) {
+      try {
+        for (const tag of tagsIn(await this.app.vault.cachedRead(file))) tags.add(tag);
+      } catch (e) {
+        console.warn(`Annotation Manager: could not read ${file.path}`, e);
+      }
+    }
+    return [...tags].sort();
   }
   // Returns the tags changed and the notes that could not be written.
   async renameTagsInFiles(files, rename) {
