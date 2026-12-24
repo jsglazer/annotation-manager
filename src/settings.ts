@@ -1,5 +1,6 @@
 import { App, Modal, Notice, PluginSettingTab, Setting } from 'obsidian';
 import AnnotationManagerPlugin from './main';
+import { tagRenamer } from './renameTags';
 import { isDarkTheme, isUnsafeKey } from './util';
 
 // ── Data model ─────────────────────────────────────────────────────────────
@@ -732,7 +733,9 @@ export class AnnotationManagerSettingTab extends PluginSettingTab {
 			}
 			styles[next] = current;
 			delete styles[id];
-			void this.saveAndRefresh().then(() => this.display());
+			void this.saveAndRefresh()
+				.then(() => this.display())
+				.then(() => this.offerTagRename(id, next));
 		};
 
 		input.addEventListener('change', commit);
@@ -745,6 +748,32 @@ export class AnnotationManagerSettingTab extends PluginSettingTab {
 				input.blur();
 			}
 		});
+	}
+
+	// The tags in notes still carry the old name after a rename, so they lose
+	// their colors. Offers to change them too; notes are never changed unasked.
+	private async offerTagRename(from: string, to: string): Promise<void> {
+		const own = new Set(Object.keys(this.plugin.settings.identifierStyles));
+		const rename = tagRenamer(from, to, own);
+		if (!rename) return;
+		const { files, count } = await this.plugin.findTagsToRename(rename);
+		if (count === 0) return;
+		const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
+		new ConfirmModal(
+			this.app,
+			`"${from}" is still used by ${plural(count, 'tag')} in ${plural(files.length, 'note')}. Change ${count === 1 ? 'it' : 'them'} to "${to}" as well?`,
+			() => {
+				void this.plugin.renameTagsInFiles(files, rename).then((done) => {
+					new Notice(
+						done.failed.length === 0
+							? `Changed ${plural(done.count, 'tag')} to "${to}"`
+							: `Changed ${plural(done.count, 'tag')} to "${to}". Not updated: ${done.failed.join(', ')}`,
+						done.failed.length === 0 ? undefined : 0,
+					);
+				});
+			},
+			{ confirm: 'Update notes', cancel: 'Leave notes as they are', cls: 'mod-cta' },
+		).open();
 	}
 
 	private renderIdentifierExample(td: HTMLElement, id: string): void {
@@ -1160,6 +1189,7 @@ class ConfirmModal extends Modal {
 		app: App,
 		private message: string,
 		private onConfirm: () => void,
+		private labels = { confirm: 'Delete', cancel: 'Cancel', cls: 'mod-warning' },
 	) {
 		super(app);
 	}
@@ -1168,10 +1198,13 @@ class ConfirmModal extends Modal {
 		this.contentEl.createEl('p', { text: this.message });
 
 		const buttonRow = this.contentEl.createDiv('cc-confirm-buttons');
-		const cancelBtn = buttonRow.createEl('button', { text: 'Cancel' });
+		const cancelBtn = buttonRow.createEl('button', { text: this.labels.cancel });
 		cancelBtn.addEventListener('click', () => this.close());
 
-		const confirmBtn = buttonRow.createEl('button', { text: 'Delete', cls: 'mod-warning' });
+		const confirmBtn = buttonRow.createEl('button', {
+			text: this.labels.confirm,
+			cls: this.labels.cls,
+		});
 		confirmBtn.addEventListener('click', () => {
 			this.onConfirm();
 			this.close();

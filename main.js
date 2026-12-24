@@ -27,6 +27,106 @@ var import_obsidian5 = require("obsidian");
 // src/settings.ts
 var import_obsidian = require("obsidian");
 
+// src/parser.ts
+var PATTERN = /\{=\{([^/}\s]+)(?:\/([^}\s]+))?}([\s\S]*?)=}/g;
+var COMMENT_PATTERN = /\{@(?:\{([^/}\s]+)(?:\/([^}\s]+))?\})?([\s\S]*?)@\}/g;
+function getCodeRanges(content) {
+  const ranges = [];
+  const fenced = /^(`{3,}|~{3,})[^\n]*\n[\s\S]*?^\1[ \t]*$/gm;
+  let m;
+  while ((m = fenced.exec(content)) !== null) {
+    ranges.push([m.index, m.index + m[0].length]);
+  }
+  const inline = /`[^`\n]+`/g;
+  while ((m = inline.exec(content)) !== null) {
+    ranges.push([m.index, m.index + m[0].length]);
+  }
+  return ranges;
+}
+function isInCodeRange(from, to, ranges) {
+  return ranges.some(([rFrom, rTo]) => from < rTo && to > rFrom);
+}
+function parseAnnotations(content) {
+  var _a, _b, _c, _d, _e;
+  const codeRanges = getCodeRanges(content);
+  const results = [];
+  const re = new RegExp(PATTERN.source, "g");
+  let match;
+  while ((match = re.exec(content)) !== null) {
+    const from = match.index;
+    const to = match.index + ((_b = (_a = match[0]) == null ? void 0 : _a.length) != null ? _b : 0);
+    if (isInCodeRange(from, to, codeRanges)) continue;
+    const line = content.slice(0, from).split("\n").length;
+    results.push({
+      parent: (_c = match[1]) != null ? _c : "",
+      child: (_d = match[2]) != null ? _d : "",
+      text: ((_e = match[3]) != null ? _e : "").trim(),
+      from,
+      to,
+      line
+    });
+  }
+  return results;
+}
+function parseComments(content) {
+  var _a, _b, _c, _d, _e;
+  const codeRanges = getCodeRanges(content);
+  const results = [];
+  const re = new RegExp(COMMENT_PATTERN.source, "g");
+  let match;
+  while ((match = re.exec(content)) !== null) {
+    const from = match.index;
+    const to = match.index + ((_b = (_a = match[0]) == null ? void 0 : _a.length) != null ? _b : 0);
+    if (isInCodeRange(from, to, codeRanges)) continue;
+    const line = content.slice(0, from).split("\n").length;
+    results.push({
+      parent: (_c = match[1]) != null ? _c : "",
+      child: (_d = match[2]) != null ? _d : "",
+      text: ((_e = match[3]) != null ? _e : "").trim(),
+      from,
+      to,
+      line
+    });
+  }
+  return results;
+}
+function resolveCommentTags(comments, annotations) {
+  return comments.map((c) => {
+    if (c.parent) return c;
+    const source = annotations.find((a) => a.to === c.from);
+    if (!source) return c;
+    return { ...c, parent: source.parent, child: source.child };
+  });
+}
+
+// src/renameTags.ts
+var WRITABLE_TAG = /^[^/}\s]+(?:\/[^}\s]+)?$/;
+var WILDCARD = /^([^/}\s]+)\/\*$/;
+function tagRenamer(from, to, ownKeys) {
+  var _a, _b;
+  const fromAll = (_a = WILDCARD.exec(from)) == null ? void 0 : _a[1];
+  const toAll = (_b = WILDCARD.exec(to)) == null ? void 0 : _b[1];
+  if (fromAll && toAll) {
+    const prefix = `${fromAll}/`;
+    return (tag) => tag.startsWith(prefix) && !ownKeys.has(tag) ? `${toAll}/${tag.slice(prefix.length)}` : null;
+  }
+  if (fromAll || toAll || !WRITABLE_TAG.test(to)) return null;
+  return (tag) => tag === from ? to : null;
+}
+function renameTags(content, rename) {
+  const edits = [];
+  for (const item of [...parseAnnotations(content), ...parseComments(content)]) {
+    if (!item.parent) continue;
+    const tag = item.child ? `${item.parent}/${item.child}` : item.parent;
+    const next = rename(tag);
+    if (next !== null) edits.push({ at: item.from + 3, length: tag.length, tag: next });
+  }
+  edits.sort((a, b) => b.at - a.at);
+  let result = content;
+  for (const e of edits) result = result.slice(0, e.at) + e.tag + result.slice(e.at + e.length);
+  return { content: result, count: edits.length };
+}
+
 // src/util.ts
 function isUnsafeKey(key) {
   return key === "__proto__" || key === "constructor" || key === "prototype";
@@ -526,7 +626,7 @@ var AnnotationManagerSettingTab = class extends import_obsidian.PluginSettingTab
       }
       styles[next] = current;
       delete styles[id];
-      void this.saveAndRefresh().then(() => this.display());
+      void this.saveAndRefresh().then(() => this.display()).then(() => this.offerTagRename(id, next));
     };
     input.addEventListener("change", commit);
     input.addEventListener("keydown", (e) => {
@@ -538,6 +638,29 @@ var AnnotationManagerSettingTab = class extends import_obsidian.PluginSettingTab
         input.blur();
       }
     });
+  }
+  // The tags in notes still carry the old name after a rename, so they lose
+  // their colors. Offers to change them too; notes are never changed unasked.
+  async offerTagRename(from, to) {
+    const own = new Set(Object.keys(this.plugin.settings.identifierStyles));
+    const rename = tagRenamer(from, to, own);
+    if (!rename) return;
+    const { files, count } = await this.plugin.findTagsToRename(rename);
+    if (count === 0) return;
+    const plural = (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}`;
+    new ConfirmModal(
+      this.app,
+      `"${from}" is still used by ${plural(count, "tag")} in ${plural(files.length, "note")}. Change ${count === 1 ? "it" : "them"} to "${to}" as well?`,
+      () => {
+        void this.plugin.renameTagsInFiles(files, rename).then((done) => {
+          new import_obsidian.Notice(
+            done.failed.length === 0 ? `Changed ${plural(done.count, "tag")} to "${to}"` : `Changed ${plural(done.count, "tag")} to "${to}". Not updated: ${done.failed.join(", ")}`,
+            done.failed.length === 0 ? void 0 : 0
+          );
+        });
+      },
+      { confirm: "Update notes", cancel: "Leave notes as they are", cls: "mod-cta" }
+    ).open();
   }
   renderIdentifierExample(td, id) {
     td.empty();
@@ -863,17 +986,21 @@ var AnnotationManagerSettingTab = class extends import_obsidian.PluginSettingTab
   }
 };
 var ConfirmModal = class extends import_obsidian.Modal {
-  constructor(app, message, onConfirm) {
+  constructor(app, message, onConfirm, labels = { confirm: "Delete", cancel: "Cancel", cls: "mod-warning" }) {
     super(app);
     this.message = message;
     this.onConfirm = onConfirm;
+    this.labels = labels;
   }
   onOpen() {
     this.contentEl.createEl("p", { text: this.message });
     const buttonRow = this.contentEl.createDiv("cc-confirm-buttons");
-    const cancelBtn = buttonRow.createEl("button", { text: "Cancel" });
+    const cancelBtn = buttonRow.createEl("button", { text: this.labels.cancel });
     cancelBtn.addEventListener("click", () => this.close());
-    const confirmBtn = buttonRow.createEl("button", { text: "Delete", cls: "mod-warning" });
+    const confirmBtn = buttonRow.createEl("button", {
+      text: this.labels.confirm,
+      cls: this.labels.cls
+    });
     confirmBtn.addEventListener("click", () => {
       this.onConfirm();
       this.close();
@@ -883,78 +1010,6 @@ var ConfirmModal = class extends import_obsidian.Modal {
     this.contentEl.empty();
   }
 };
-
-// src/parser.ts
-var PATTERN = /\{=\{([^/}\s]+)(?:\/([^}\s]+))?}([\s\S]*?)=}/g;
-var COMMENT_PATTERN = /\{@(?:\{([^/}\s]+)(?:\/([^}\s]+))?\})?([\s\S]*?)@\}/g;
-function getCodeRanges(content) {
-  const ranges = [];
-  const fenced = /^(`{3,}|~{3,})[^\n]*\n[\s\S]*?^\1[ \t]*$/gm;
-  let m;
-  while ((m = fenced.exec(content)) !== null) {
-    ranges.push([m.index, m.index + m[0].length]);
-  }
-  const inline = /`[^`\n]+`/g;
-  while ((m = inline.exec(content)) !== null) {
-    ranges.push([m.index, m.index + m[0].length]);
-  }
-  return ranges;
-}
-function isInCodeRange(from, to, ranges) {
-  return ranges.some(([rFrom, rTo]) => from < rTo && to > rFrom);
-}
-function parseAnnotations(content) {
-  var _a, _b, _c, _d, _e;
-  const codeRanges = getCodeRanges(content);
-  const results = [];
-  const re = new RegExp(PATTERN.source, "g");
-  let match;
-  while ((match = re.exec(content)) !== null) {
-    const from = match.index;
-    const to = match.index + ((_b = (_a = match[0]) == null ? void 0 : _a.length) != null ? _b : 0);
-    if (isInCodeRange(from, to, codeRanges)) continue;
-    const line = content.slice(0, from).split("\n").length;
-    results.push({
-      parent: (_c = match[1]) != null ? _c : "",
-      child: (_d = match[2]) != null ? _d : "",
-      text: ((_e = match[3]) != null ? _e : "").trim(),
-      from,
-      to,
-      line
-    });
-  }
-  return results;
-}
-function parseComments(content) {
-  var _a, _b, _c, _d, _e;
-  const codeRanges = getCodeRanges(content);
-  const results = [];
-  const re = new RegExp(COMMENT_PATTERN.source, "g");
-  let match;
-  while ((match = re.exec(content)) !== null) {
-    const from = match.index;
-    const to = match.index + ((_b = (_a = match[0]) == null ? void 0 : _a.length) != null ? _b : 0);
-    if (isInCodeRange(from, to, codeRanges)) continue;
-    const line = content.slice(0, from).split("\n").length;
-    results.push({
-      parent: (_c = match[1]) != null ? _c : "",
-      child: (_d = match[2]) != null ? _d : "",
-      text: ((_e = match[3]) != null ? _e : "").trim(),
-      from,
-      to,
-      line
-    });
-  }
-  return results;
-}
-function resolveCommentTags(comments, annotations) {
-  return comments.map((c) => {
-    if (c.parent) return c;
-    const source = annotations.find((a) => a.to === c.from);
-    if (!source) return c;
-    return { ...c, parent: source.parent, child: source.child };
-  });
-}
 
 // src/decoration.ts
 var import_view = require("@codemirror/view");
@@ -2166,6 +2221,42 @@ var _AnnotationManagerPlugin = class _AnnotationManagerPlugin extends import_obs
     if (style.backgroundColor) css.backgroundColor = style.backgroundColor;
     if (isValidFontSize(style.fontSize)) css.fontSize = style.fontSize.trim();
     el.setCssStyles(css);
+  }
+  // Notes with tags that `rename` changes, and how many tags that is. Reads the
+  // files rather than the index, so a note that was never indexed counts too.
+  async findTagsToRename(rename) {
+    const files = [];
+    let count = 0;
+    for (const file of this.app.vault.getMarkdownFiles()) {
+      try {
+        const found = renameTags(await this.app.vault.cachedRead(file), rename).count;
+        if (found > 0) files.push(file);
+        count += found;
+      } catch (e) {
+        console.warn(`Annotation Manager: could not read ${file.path}`, e);
+      }
+    }
+    return { files, count };
+  }
+  // Returns the tags changed and the notes that could not be written.
+  async renameTagsInFiles(files, rename) {
+    let count = 0;
+    const failed = [];
+    for (const file of files) {
+      try {
+        let changed = 0;
+        await this.app.vault.process(file, (content) => {
+          const result = renameTags(content, rename);
+          changed = result.count;
+          return result.content;
+        });
+        count += changed;
+      } catch (e) {
+        failed.push(file.path);
+        console.warn(`Annotation Manager: could not update ${file.path}`, e);
+      }
+    }
+    return { count, failed };
   }
   async indexAllFiles() {
     const files = this.app.vault.getMarkdownFiles();

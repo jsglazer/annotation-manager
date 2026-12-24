@@ -30,6 +30,7 @@ import {
 	ParsedComment,
 	COMMENT_PATTERN,
 } from './parser';
+import { renameTags } from './renameTags';
 import { EditorView } from '@codemirror/view';
 import { createAnnotationViewPlugin, createCommentDecorationViewPlugin } from './decoration';
 import { AnnotationSidebarView, SIDEBAR_VIEW_TYPE } from './sidebar';
@@ -772,6 +773,49 @@ export default class AnnotationManagerPlugin extends Plugin {
 		if (style.backgroundColor) css.backgroundColor = style.backgroundColor;
 		if (isValidFontSize(style.fontSize)) css.fontSize = style.fontSize.trim();
 		el.setCssStyles(css);
+	}
+
+	// Notes with tags that `rename` changes, and how many tags that is. Reads the
+	// files rather than the index, so a note that was never indexed counts too.
+	async findTagsToRename(
+		rename: (tag: string) => string | null,
+	): Promise<{ files: TFile[]; count: number }> {
+		const files: TFile[] = [];
+		let count = 0;
+		for (const file of this.app.vault.getMarkdownFiles()) {
+			try {
+				const found = renameTags(await this.app.vault.cachedRead(file), rename).count;
+				if (found > 0) files.push(file);
+				count += found;
+			} catch (e) {
+				console.warn(`Annotation Manager: could not read ${file.path}`, e);
+			}
+		}
+		return { files, count };
+	}
+
+	// Returns the tags changed and the notes that could not be written.
+	async renameTagsInFiles(
+		files: TFile[],
+		rename: (tag: string) => string | null,
+	): Promise<{ count: number; failed: string[] }> {
+		let count = 0;
+		const failed: string[] = [];
+		for (const file of files) {
+			try {
+				let changed = 0;
+				await this.app.vault.process(file, (content) => {
+					const result = renameTags(content, rename);
+					changed = result.count;
+					return result.content;
+				});
+				count += changed;
+			} catch (e) {
+				failed.push(file.path);
+				console.warn(`Annotation Manager: could not update ${file.path}`, e);
+			}
+		}
+		return { count, failed };
 	}
 
 	private async indexAllFiles() {
