@@ -617,7 +617,11 @@ export class AnnotationManagerSettingTab extends PluginSettingTab {
 			await this.saveAndRefresh();
 			this.display();
 		}
-		new Notice(added === 0 ? 'No new identifiers found' : `Added ${added} identifier${added === 1 ? '' : 's'}`);
+		new Notice(
+			added === 0
+				? 'No new identifiers found'
+				: `Added ${added} identifier${added === 1 ? '' : 's'}`,
+		);
 	}
 
 	private renderIdentifierGrid(containerEl: HTMLElement): void {

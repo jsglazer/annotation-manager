@@ -534,7 +534,9 @@ var AnnotationManagerSettingTab = class extends import_obsidian.PluginSettingTab
       await this.saveAndRefresh();
       this.display();
     }
-    new import_obsidian.Notice(added === 0 ? "No new identifiers found" : `Added ${added} identifier${added === 1 ? "" : "s"}`);
+    new import_obsidian.Notice(
+      added === 0 ? "No new identifiers found" : `Added ${added} identifier${added === 1 ? "" : "s"}`
+    );
   }
   renderIdentifierGrid(containerEl) {
     const ids = Object.keys(this.plugin.settings.identifierStyles).sort();

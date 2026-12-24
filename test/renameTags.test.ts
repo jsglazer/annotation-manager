@@ -46,6 +46,9 @@ describe('renaming an identifier in notes', () => {
 
 describe('tagsIn', () => {
 	it('lists the tags of annotations and tagged comments, not examples in code', () => {
-		expect(tagsIn('{={Gen}a=}{@{math/hot}b@} {@untagged@} `{={code}x=}`')).toEqual(['Gen', 'math/hot']);
+		expect(tagsIn('{={Gen}a=}{@{math/hot}b@} {@untagged@} `{={code}x=}`')).toEqual([
+			'Gen',
+			'math/hot',
+		]);
 	});
 });
